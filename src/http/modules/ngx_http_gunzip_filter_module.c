@@ -117,6 +117,96 @@ static ngx_http_output_header_filter_pt  ngx_http_next_header_filter;
 static ngx_http_output_body_filter_pt    ngx_http_next_body_filter;
 
 
+#if defined(ZIPPY)
+/*
+ * Whether an upstream 206 without a known body length carries the whole
+ * object: its Content-Range is "bytes 0-<N-1>/<N>" and N is the complete
+ * length the slice filter has set.  Anything else, including an asterisk
+ * for the length, another unit, garbage and an overflow, is a fragment.  The header is looked up in
+ * the upstream header list: the slice filter has already cleared
+ * r->headers_out.content_range.
+ */
+
+static ngx_uint_t
+ngx_http_gunzip_zippy_whole_range(ngx_http_request_t *r)
+{
+    off_t             n[2], cutoff, cutlim;
+    u_char           *p, *last;
+    ngx_uint_t        i, k;
+    ngx_list_part_t  *part;
+    ngx_table_elt_t  *h;
+
+    part = &r->upstream->headers_in.headers.part;
+    h = part->elts;
+
+    for (i = 0; /* void */; i++) {
+
+        if (i >= part->nelts) {
+            if (part->next == NULL) {
+                return 0;
+            }
+
+            part = part->next;
+            h = part->elts;
+            i = 0;
+        }
+
+        if (h[i].hash != 0
+            && h[i].key.len == sizeof("Content-Range") - 1
+            && ngx_strncasecmp(h[i].key.data, (u_char *) "Content-Range",
+                               sizeof("Content-Range") - 1)
+               == 0)
+        {
+            break;
+        }
+    }
+
+    p = h[i].value.data;
+    last = p + h[i].value.len;
+
+    if ((size_t) (last - p) < sizeof("bytes 0-") - 1
+        || ngx_strncmp(p, "bytes 0-", sizeof("bytes 0-") - 1) != 0)
+    {
+        return 0;
+    }
+
+    p += sizeof("bytes 0-") - 1;
+
+    cutoff = NGX_MAX_OFF_T_VALUE / 10;
+    cutlim = NGX_MAX_OFF_T_VALUE % 10;
+
+    for (k = 0; k < 2; k++) {
+
+        if (p == last || *p < '0' || *p > '9') {
+            return 0;
+        }
+
+        n[k] = 0;
+
+        while (p < last && *p >= '0' && *p <= '9') {
+            if (n[k] >= cutoff && (n[k] > cutoff || *p - '0' > cutlim)) {
+                return 0;
+            }
+
+            n[k] = n[k] * 10 + (*p++ - '0');
+        }
+
+        if (k == 0 && (p == last || *p++ != '/')) {
+            return 0;
+        }
+    }
+
+    if (p != last) {
+        return 0;
+    }
+
+    return n[0] < n[1]
+           && n[1] - n[0] == 1
+           && n[1] == r->headers_out.content_length_n;
+}
+#endif /* ZIPPY */
+
+
 static ngx_int_t
 ngx_http_gunzip_header_filter(ngx_http_request_t *r)
 {
@@ -124,6 +214,40 @@ ngx_http_gunzip_header_filter(ngx_http_request_t *r)
     ngx_http_gunzip_conf_t  *conf;
 
     conf = ngx_http_get_module_loc_conf(r, ngx_http_gunzip_filter_module);
+
+#if defined(ZIPPY)
+    /*
+     * Do not decode a fragment.  This filter does not look at the status,
+     * so a fragment of a gzip-coded object was given to inflate() as if it
+     * were a whole stream, and the response was aborted: a 206 for a client
+     * range passed to the upstream, a 206 of a slice window.  A partial
+     * response is passed as it came.  The slice filter turns the 206 of the
+     * first window into the 200 of the main request, so the upstream status
+     * is tested as well; that response is a fragment unless the window holds
+     * the whole object: the length of the upstream body is the complete
+     * length the slice filter has set, or, when that length is not known
+     * (a chunked 206), its Content-Range covers the whole object.
+     */
+
+    if (r->headers_out.status == NGX_HTTP_PARTIAL_CONTENT) {
+        return ngx_http_next_header_filter(r);
+    }
+
+    if (r->upstream
+        && r->upstream->headers_in.status_n == NGX_HTTP_PARTIAL_CONTENT)
+    {
+        if (r->upstream->headers_in.content_length_n == -1) {
+            if (!ngx_http_gunzip_zippy_whole_range(r)) {
+                return ngx_http_next_header_filter(r);
+            }
+
+        } else if (r->upstream->headers_in.content_length_n
+                   != r->headers_out.content_length_n)
+        {
+            return ngx_http_next_header_filter(r);
+        }
+    }
+#endif /* ZIPPY */
 
     /* TODO support multiple content-codings */
     /* TODO always gunzip - due to configuration or module request */
