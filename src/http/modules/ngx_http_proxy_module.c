@@ -545,6 +545,15 @@ static ngx_command_t  ngx_http_proxy_commands[] = {
       offsetof(ngx_http_proxy_loc_conf_t, upstream.cache_background_update),
       NULL },
 
+#if defined(ZIPPY)
+    { ngx_string("proxy_cache_error_ceiling"),
+      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_TAKE1,
+      ngx_conf_set_sec_slot,
+      NGX_HTTP_LOC_CONF_OFFSET,
+      offsetof(ngx_http_proxy_loc_conf_t, upstream.cache_error_ceiling),
+      NULL },
+#endif /* ZIPPY */
+
 #endif
 
     { ngx_string("proxy_temp_path"),
@@ -3618,6 +3627,9 @@ ngx_http_proxy_create_loc_conf(ngx_conf_t *cf)
     conf->upstream.cache_revalidate = NGX_CONF_UNSET;
     conf->upstream.cache_convert_head = NGX_CONF_UNSET;
     conf->upstream.cache_background_update = NGX_CONF_UNSET;
+#if defined(ZIPPY)
+    conf->upstream.cache_error_ceiling = NGX_CONF_UNSET;
+#endif /* ZIPPY */
 #endif
 
     conf->upstream.hide_headers = NGX_CONF_UNSET_PTR;
@@ -3945,6 +3957,11 @@ ngx_http_proxy_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
 
     ngx_conf_merge_value(conf->upstream.cache_background_update,
                               prev->upstream.cache_background_update, 0);
+
+#if defined(ZIPPY)
+    ngx_conf_merge_sec_value(conf->upstream.cache_error_ceiling,
+                              prev->upstream.cache_error_ceiling, 0);
+#endif /* ZIPPY */
 
 #endif
 

@@ -265,6 +265,15 @@ typedef struct {
 
     NGX_COMPAT_BEGIN(5)
     NGX_COMPAT_END
+#if defined(ZIPPY)
+    /*
+     * proxy_cache_error_ceiling: an upstream 5xx response is stored for
+     * no longer than this many seconds, whatever freshness the origin
+     * declares; 0 (the default) keeps the stock behaviour
+     */
+    time_t                           cache_error_ceiling;
+#endif /* ZIPPY */
+
 } ngx_http_upstream_conf_t;
 
 

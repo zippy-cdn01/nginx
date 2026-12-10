@@ -15,6 +15,9 @@ static ngx_int_t ngx_http_upstream_cache(ngx_http_request_t *r,
     ngx_http_upstream_t *u);
 static ngx_int_t ngx_http_upstream_cache_get(ngx_http_request_t *r,
     ngx_http_upstream_t *u, ngx_http_file_cache_t **cache);
+#if defined(ZIPPY)
+static ngx_uint_t ngx_http_upstream_zippy_cached_5xx(ngx_http_cache_t *c);
+#endif /* ZIPPY */
 static ngx_int_t ngx_http_upstream_cache_send(ngx_http_request_t *r,
     ngx_http_upstream_t *u);
 static ngx_int_t ngx_http_upstream_cache_background_update(
@@ -956,6 +959,21 @@ ngx_http_upstream_cache(ngx_http_request_t *r, ngx_http_upstream_t *u)
 
     case NGX_HTTP_CACHE_STALE:
 
+#if defined(ZIPPY)
+        /*
+         * An expired entry that holds a 5xx response is not served while
+         * a background request refreshes it: the request goes to the
+         * origin itself, so a recovered origin is seen by the first
+         * request after the ceiling.  Requests that arrive while that one
+         * is in flight still get the stale entry (NGX_HTTP_CACHE_UPDATING).
+         */
+        if (u->conf->cache_error_ceiling > 0
+            && ngx_http_upstream_zippy_cached_5xx(c))
+        {
+            break;
+        }
+#endif /* ZIPPY */
+
         if (((u->conf->cache_use_stale & NGX_HTTP_UPSTREAM_FT_UPDATING)
              || c->stale_updating) && !r->background
             && u->conf->cache_background_update)
@@ -1050,6 +1068,44 @@ ngx_http_upstream_cache(ngx_http_request_t *r, ngx_http_upstream_t *u)
 
     return NGX_DECLINED;
 }
+
+
+#if defined(ZIPPY)
+
+/*
+ * The stored upstream response begins with its status line right after the
+ * cache header and the key: "HTTP/<version> <code> ...".  Anything that does
+ * not look like one is not a 5xx entry.
+ */
+
+static ngx_uint_t
+ngx_http_upstream_zippy_cached_5xx(ngx_http_cache_t *c)
+{
+    u_char  *p, *last;
+
+    if (c->buf == NULL) {
+        return 0;
+    }
+
+    p = c->buf->pos + c->header_start;
+    last = c->buf->last;
+
+    if (last - p < 12 || ngx_strncmp(p, "HTTP/", 5) != 0) {
+        return 0;
+    }
+
+    for (p += 5; p < last - 3 && p < c->buf->pos + c->header_start + 12; p++) {
+        if (*p == ' ') {
+            return p[1] == '5'
+                   && p[2] >= '0' && p[2] <= '9'
+                   && p[3] >= '0' && p[3] <= '9';
+        }
+    }
+
+    return 0;
+}
+
+#endif /* ZIPPY */
 
 
 static ngx_int_t
@@ -2838,6 +2894,22 @@ ngx_http_upstream_test_next(ngx_http_request_t *r, ngx_http_upstream_t *u)
 
 #if (NGX_HTTP_CACHE)
 
+#if defined(ZIPPY)
+        /*
+         * A fresh 5xx response is not replaced by an expired entry that
+         * holds a 5xx itself: it is stored under the ceiling like the first
+         * one was, so requests keep collapsing while the origin fails.
+         * An expired good entry is still served stale below.
+         */
+        if (u->cache_status == NGX_HTTP_CACHE_EXPIRED
+            && u->conf->cache_error_ceiling > 0
+            && status >= NGX_HTTP_INTERNAL_SERVER_ERROR
+            && ngx_http_upstream_zippy_cached_5xx(r->cache))
+        {
+            break;
+        }
+#endif /* ZIPPY */
+
         if (u->cache_status == NGX_HTTP_CACHE_EXPIRED
             && (u->conf->cache_use_stale & un->mask))
         {
@@ -3454,6 +3526,32 @@ ngx_http_upstream_send_response(ngx_http_request_t *r, ngx_http_upstream_t *u)
                 r->cache->valid_sec = now + valid;
             }
         }
+
+#if defined(ZIPPY)
+        /*
+         * A 5xx response of the upstream is stored for the ceiling at most:
+         * with the freshness the origin declared, but not longer, and with
+         * the ceiling itself when it declared none.  The response the
+         * origin forbade to store (u->cacheable is 0 by now) stays out.
+         * Extensions that would let the entry outlive its freshness
+         * (stale-while-revalidate, stale-if-error) are dropped for it.
+         */
+        if (u->conf->cache_error_ceiling > 0
+            && u->headers_in.status_n >= NGX_HTTP_INTERNAL_SERVER_ERROR
+            && u->headers_in.status_n < 600)
+        {
+            if (r->cache->valid_sec == 0
+                || r->cache->valid_sec > now + u->conf->cache_error_ceiling)
+            {
+                r->cache->valid_sec = now + u->conf->cache_error_ceiling;
+            }
+
+            r->cache->updating_sec = 0;
+            r->cache->error_sec = 0;
+
+            valid = u->conf->cache_error_ceiling;
+        }
+#endif /* ZIPPY */
 
         if (valid) {
             r->cache->date = now;
