@@ -3945,6 +3945,53 @@ ngx_http_v2_construct_host_header(ngx_http_request_t *r)
 }
 
 
+#if defined(ZIPPY)
+
+/*
+ * Whether the request names a server other than the one the connection was
+ * opened for and "http2_misdirected_to_phases" is on.  Such a request goes to
+ * the phases of the server it names even if HTTP/2 is off there, as it does
+ * over HTTP/1.x; that server has to refuse it by its own configuration.
+ * A request under the name of the connection, a connection without a name and
+ * a cleartext connection are handled as in upstream.
+ */
+
+static ngx_uint_t
+ngx_http_v2_misdirected_to_phases(ngx_http_request_t *r)
+{
+#if (NGX_HTTP_SSL && defined SSL_CTRL_SET_TLSEXT_HOSTNAME)
+
+    ngx_str_t                *name, *host;
+    ngx_http_v2_main_conf_t  *h2mcf;
+
+    h2mcf = ngx_http_get_module_main_conf(r, ngx_http_v2_module);
+
+    if (!h2mcf->misdirected_to_phases) {
+        return 0;
+    }
+
+    /* both names are lowercase, without a port and a trailing dot */
+
+    name = r->http_connection->ssl_servername;
+    host = &r->headers_in.server;
+
+    if (name == NULL || host->len == 0) {
+        return 0;
+    }
+
+    return name->len != host->len
+           || ngx_strncmp(name->data, host->data, host->len) != 0;
+
+#else
+
+    return 0;
+
+#endif
+}
+
+#endif /* ZIPPY */
+
+
 static void
 ngx_http_v2_run_request(ngx_http_request_t *r)
 {
@@ -3957,6 +4004,9 @@ ngx_http_v2_run_request(ngx_http_request_t *r)
 
     h2scf = ngx_http_get_module_srv_conf(r, ngx_http_v2_module);
 
+#if defined(ZIPPY)
+    if (!ngx_http_v2_misdirected_to_phases(r))
+#endif /* ZIPPY */
     if (!h2scf->enable && !r->http_connection->addr_conf->http2) {
         ngx_log_error(NGX_LOG_INFO, fc->log, 0,
                       "client attempted to request the server name "

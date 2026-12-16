@@ -1121,6 +1121,11 @@ ngx_http_file_cache_rbtree_insert_value(ngx_rbtree_node_t *temp,
 }
 
 
+#if defined(ZIPPY)
+ngx_http_file_cache_vary_skip_pt  ngx_http_file_cache_vary_skip;
+#endif /* ZIPPY */
+
+
 static void
 ngx_http_file_cache_vary(ngx_http_request_t *r, u_char *vary, size_t len,
     u_char *hash)
@@ -1157,6 +1162,14 @@ ngx_http_file_cache_vary(ngx_http_request_t *r, u_char *vary, size_t len,
 
         ngx_log_debug1(NGX_LOG_DEBUG_HTTP, r->connection->log, 0,
                        "http file cache vary: %V", &name);
+
+#if defined(ZIPPY)
+        if (ngx_http_file_cache_vary_skip != NULL
+            && ngx_http_file_cache_vary_skip(r, &name))
+        {
+            continue;
+        }
+#endif /* ZIPPY */
 
         ngx_md5_update(&md5, name.data, name.len);
         ngx_md5_update(&md5, (u_char *) ":", sizeof(":") - 1);

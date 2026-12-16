@@ -55,6 +55,13 @@ static char *ngx_http_ssl_ocsp_cache(ngx_conf_t *cf, ngx_command_t *cmd,
 static char *ngx_http_ssl_conf_command_check(ngx_conf_t *cf, void *post,
     void *data);
 
+#if defined(ZIPPY)
+static char *ngx_http_ssl_session_context_scope_check(ngx_conf_t *cf,
+    void *post, void *data);
+static ngx_int_t ngx_http_ssl_session_context(ngx_conf_t *cf,
+    ngx_http_ssl_srv_conf_t *conf, ngx_str_t *sess_ctx);
+#endif /* ZIPPY */
+
 static ngx_int_t ngx_http_ssl_init(ngx_conf_t *cf);
 #if (NGX_QUIC_OPENSSL_COMPAT)
 static ngx_int_t ngx_http_ssl_quic_compat_init(ngx_conf_t *cf,
@@ -92,6 +99,11 @@ static ngx_conf_enum_t  ngx_http_ssl_ocsp[] = {
 
 static ngx_conf_post_t  ngx_http_ssl_conf_command_post =
     { ngx_http_ssl_conf_command_check };
+
+#if defined(ZIPPY)
+static ngx_conf_post_t  ngx_http_ssl_session_context_scope_post =
+    { ngx_http_ssl_session_context_scope_check };
+#endif /* ZIPPY */
 
 
 static ngx_command_t  ngx_http_ssl_commands[] = {
@@ -312,6 +324,15 @@ static ngx_command_t  ngx_http_ssl_commands[] = {
       NGX_HTTP_SRV_CONF_OFFSET,
       offsetof(ngx_http_ssl_srv_conf_t, reject_handshake),
       NULL },
+
+#if defined(ZIPPY)
+    { ngx_string("ssl_session_context_scope"),
+      NGX_HTTP_SRV_CONF|NGX_CONF_TAKE1,
+      ngx_conf_set_str_slot,
+      NGX_HTTP_SRV_CONF_OFFSET,
+      offsetof(ngx_http_ssl_srv_conf_t, session_context_scope),
+      &ngx_http_ssl_session_context_scope_post },
+#endif /* ZIPPY */
 
       ngx_null_command
 };
@@ -683,6 +704,9 @@ ngx_http_ssl_merge_srv_conf(ngx_conf_t *cf, void *parent, void *child)
     ngx_http_ssl_srv_conf_t *conf = child;
 
     ngx_pool_cleanup_t  *cln;
+#if defined(ZIPPY)
+    ngx_str_t            sess_ctx;
+#endif /* ZIPPY */
 
     ngx_conf_merge_value(conf->session_timeout,
                          prev->session_timeout, 300);
@@ -758,6 +782,21 @@ ngx_http_ssl_merge_srv_conf(ngx_conf_t *cf, void *parent, void *child)
         }
 
     } else if (!conf->reject_handshake) {
+#if defined(ZIPPY)
+        /*
+         * Without a certificate the server has no SSL context of its own and
+         * uses the one of the default server: the scope would have no effect.
+         */
+
+        if (conf->session_context_scope.len) {
+            ngx_log_error(NGX_LOG_EMERG, cf->log, 0,
+                          "\"ssl_session_context_scope\" \"%V\" requires "
+                          "\"ssl_certificate\" for the server",
+                          &conf->session_context_scope);
+            return NGX_CONF_ERROR;
+        }
+#endif /* ZIPPY */
+
         return NGX_CONF_OK;
     }
 
@@ -915,7 +954,15 @@ ngx_http_ssl_merge_srv_conf(ngx_conf_t *cf, void *parent, void *child)
         conf->shm_zone = prev->shm_zone;
     }
 
+#if defined(ZIPPY)
+    if (ngx_http_ssl_session_context(cf, conf, &sess_ctx) != NGX_OK) {
+        return NGX_CONF_ERROR;
+    }
+
+    if (ngx_ssl_session_cache(&conf->ssl, &sess_ctx,
+#else
     if (ngx_ssl_session_cache(&conf->ssl, &ngx_http_ssl_sess_id_ctx,
+#endif /* ZIPPY */
                               conf->certificates, conf->builtin_session_cache,
                               conf->shm_zone, conf->session_timeout)
         != NGX_OK)
@@ -1373,6 +1420,70 @@ ngx_http_ssl_conf_command_check(ngx_conf_t *cf, void *post, void *data)
     return NGX_CONF_OK;
 #endif
 }
+
+
+#if defined(ZIPPY)
+
+/*
+ * The scope is a constant.  An empty value or a "$" (a variable, or a
+ * placeholder nobody filled in) would silently give several servers the same
+ * scope, so both are refused.
+ */
+
+static char *
+ngx_http_ssl_session_context_scope_check(ngx_conf_t *cf, void *post,
+    void *data)
+{
+    ngx_str_t *scope = data;
+
+    if (scope->len == 0) {
+        return "has an empty value";
+    }
+
+    if (ngx_strlchr(scope->data, scope->data + scope->len, '$') != NULL) {
+        return "does not support variables";
+    }
+
+    return NGX_CONF_OK;
+}
+
+
+/*
+ * The string the session ID context is computed from: "HTTP", as in upstream,
+ * or "HTTP:<scope>" and a zero byte.  The zero byte ends the scope: what
+ * ngx_ssl_session_id_context() appends cannot be taken for a part of it.
+ */
+
+static ngx_int_t
+ngx_http_ssl_session_context(ngx_conf_t *cf, ngx_http_ssl_srv_conf_t *conf,
+    ngx_str_t *sess_ctx)
+{
+    u_char  *p;
+
+    if (conf->session_context_scope.len == 0) {
+        *sess_ctx = ngx_http_ssl_sess_id_ctx;
+        return NGX_OK;
+    }
+
+    sess_ctx->len = ngx_http_ssl_sess_id_ctx.len + 1
+                    + conf->session_context_scope.len + 1;
+
+    sess_ctx->data = ngx_pnalloc(cf->pool, sess_ctx->len);
+    if (sess_ctx->data == NULL) {
+        return NGX_ERROR;
+    }
+
+    p = ngx_cpymem(sess_ctx->data, ngx_http_ssl_sess_id_ctx.data,
+                   ngx_http_ssl_sess_id_ctx.len);
+    *p++ = ':';
+    p = ngx_cpymem(p, conf->session_context_scope.data,
+                   conf->session_context_scope.len);
+    *p = '\0';
+
+    return NGX_OK;
+}
+
+#endif /* ZIPPY */
 
 
 static ngx_int_t

@@ -207,4 +207,20 @@ char *ngx_http_file_cache_valid_set_slot(ngx_conf_t *cf, ngx_command_t *cmd,
 extern ngx_str_t  ngx_http_cache_status[];
 
 
+#if defined(ZIPPY)
+/*
+ * Whether a header named in the "Vary" of a cached response is left out of
+ * the hash of the variant.  The name is lowercase.  A non-zero return value
+ * means the header takes no part in the choice of the variant.  NULL, the
+ * initial value, keeps every header.  The answer has to depend only on the
+ * configuration of the location: the hash is computed when a response is
+ * stored, looked up and purged.
+ */
+typedef ngx_int_t (*ngx_http_file_cache_vary_skip_pt)(ngx_http_request_t *r,
+    ngx_str_t *name);
+
+extern ngx_http_file_cache_vary_skip_pt  ngx_http_file_cache_vary_skip;
+#endif /* ZIPPY */
+
+
 #endif /* _NGX_HTTP_CACHE_H_INCLUDED_ */

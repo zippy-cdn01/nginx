@@ -17,6 +17,9 @@
 typedef struct {
     size_t                          recv_buffer_size;
     u_char                         *recv_buffer;
+#if defined(ZIPPY)
+    ngx_flag_t                      misdirected_to_phases;
+#endif /* ZIPPY */
 } ngx_http_v2_main_conf_t;
 
 
