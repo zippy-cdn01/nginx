@@ -178,6 +178,15 @@ static ngx_command_t  ngx_http_v2_commands[] = {
       0,
       NULL },
 
+#if defined(ZIPPY)
+    { ngx_string("http2_misdirected_to_phases"),
+      NGX_HTTP_MAIN_CONF|NGX_CONF_FLAG,
+      ngx_conf_set_flag_slot,
+      NGX_HTTP_MAIN_CONF_OFFSET,
+      offsetof(ngx_http_v2_main_conf_t, misdirected_to_phases),
+      NULL },
+#endif /* ZIPPY */
+
       ngx_null_command
 };
 
@@ -293,6 +302,9 @@ ngx_http_v2_create_main_conf(ngx_conf_t *cf)
     }
 
     h2mcf->recv_buffer_size = NGX_CONF_UNSET_SIZE;
+#if defined(ZIPPY)
+    h2mcf->misdirected_to_phases = NGX_CONF_UNSET;
+#endif /* ZIPPY */
 
     return h2mcf;
 }
@@ -304,6 +316,9 @@ ngx_http_v2_init_main_conf(ngx_conf_t *cf, void *conf)
     ngx_http_v2_main_conf_t *h2mcf = conf;
 
     ngx_conf_init_size_value(h2mcf->recv_buffer_size, 256 * 1024);
+#if defined(ZIPPY)
+    ngx_conf_init_value(h2mcf->misdirected_to_phases, 0);
+#endif /* ZIPPY */
 
     return NGX_CONF_OK;
 }
